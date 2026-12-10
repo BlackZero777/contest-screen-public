@@ -163,16 +163,16 @@ function renderSyncHistory(){
   const noLinks=(e.sites||[]).filter(x=>x.status==='empty').length;
   const rows=sources.map(x=>{
    const isSite=(e.sites||[]).includes(x),n=isSite?Number(x.kept||0):Number(x.fetched||0);
-   const label=x.status==='failed'?'讀取失敗':x.status==='empty'?'未擷取到列表連結':isSite?(n?'找到 '+n+' 筆':'本次未找到'):'成功 '+n+' 筆';
+   const label=x.status==='failed'?'讀取失敗':x.status==='empty'?(isSite?'未擷取到列表連結':'來源無資料'):x.status==='manual'?'暫停自動抓取':isSite?(n?'找到 '+n+' 筆':'本次未找到'):'成功 '+n+' 筆';
    return '<div class="sync-history-source"><span>'+esc(x.name)+'</span><b class="'+(x.status==='failed'?'sync-failed':n?'sync-found':'sync-empty')+'">'+label+'</b>'+(x.error?'<small>'+esc(x.error)+'</small>':'')+'</div>';
   }).join('');
-  return '<article class="sync-history-column"><div class="sync-history-date">'+fmt(e.generatedAt)+'</div><div class="sync-history-metrics"><b>新增 '+Number(e.added||0)+' 筆</b><span>候選共 '+Number(e.total||0)+' 筆</span></div><div class="sync-history-summary">'+success+'/'+sources.length+' 個來源成功'+(failed?' · '+failed+' 個讀取失敗':'')+(noClue?' · '+noClue+' 個來源無符合線索':'')+(noLinks?' · '+noLinks+' 個來源未擷取到列表連結':'')+'</div><details><summary>查看來源明細</summary><div class="sync-history-details">'+rows+'</div></details></article>';
+  return '<article class="sync-history-column"><div class="sync-history-date">'+fmt(e.generatedAt)+'</div><div class="sync-history-metrics"><b>新增 '+Number(e.added||0)+' 筆</b><span>候選共 '+Number(e.total||0)+' 筆</span>'+(e.partial?'<span>部分更新 · 保留舊資料 '+Number(e.retained||0)+' 筆</span>':'')+'</div><div class="sync-history-summary">'+success+'/'+sources.length+' 個來源成功'+(failed?' · '+failed+' 個讀取失敗':'')+(noClue?' · '+noClue+' 個來源無符合線索':'')+(noLinks?' · '+noLinks+' 個來源未擷取到列表連結':'')+'</div><details><summary>查看來源明細</summary><div class="sync-history-details">'+rows+'</div></details></article>';
  }).join('');
  box.innerHTML='<div class="sync-history-columns">'+cards+'</div>';
 }
 function render(){
  const box=$('discoveryResults');if(!box)return;const list=visibleRecords();const status=$('discoveryStatus');
- if(status)status.textContent='資料更新時間：'+(loadedAt?loadedAt.toLocaleString('zh-TW'):'尚未載入')+'｜顯示 '+list.length+' 筆候選線索';renderSyncHistory();
+ if(status)status.textContent='資料更新時間：'+(loadedAt?loadedAt.toLocaleString('zh-TW'):'尚未載入')+'｜顯示 '+list.length+' 筆候選線索'+(feed.partial?'｜部分來源未更新，保留 '+Number(feed.retainedCount||0)+' 筆舊線索':'');renderSyncHistory();
  if(!records.length){box.innerHTML='<div class="empty">尚未載入資料。按「嘗試即時更新公開資料」或使用下方搜尋捷徑。</div>';return;}
  if(!list.length){box.innerHTML='<div class="empty">目前篩選條件沒有找到候選。可換分類或清除關鍵字；也可使用下方搜尋捷徑。</div>';return;}
  const rows=list.slice(0,50).map(x=>{
@@ -181,7 +181,7 @@ function render(){
   const activityDate=[x.startDate&&('起：'+date(x.startDate)),x.endDate&&('迄：'+date(x.endDate))].filter(Boolean).join(' · ')||'未提供';
   const idx=records.indexOf(x),saved=savedMatch(x),decision=saved?(saved.decision||'已記錄'):'尚未記錄';
   const statusClass=saved?'is-saved':'is-new';
-  const dataStatus=x.announcementUpdated?'公告更新':x.isNew?'新發現':'持續收錄';
+  const dataStatus=x.retainedFromCache?'舊資料・待更新':x.announcementUpdated?'公告更新':x.isNew?'新發現':'持續收錄';
   const sourceCount=(x.sourceLinks||[]).length;
   const sourceLinks=(x.sourceLinks||[]).map(s=>s.url?'<a target="_blank" rel="noopener noreferrer" href="'+esc(s.url)+'">'+esc(s.name)+'</a>':esc(s.name)).join('、');
   return '<tr><td class="discovery-name"><strong>'+esc(title)+'</strong><small>'+esc(host)+'</small>'+(sourceLinks?'<small>來源：'+sourceLinks+'</small>':'')+'<p>'+esc(excerpt)+'</p></td><td>'+esc(candidateType(x))+'</td><td>'+esc(activityDate)+'<small>'+esc(deadlineLabel(getDeadline(x)))+'</small></td><td><span class="record-link-state '+(x.announcementUpdated?'is-saved':'is-new')+'">'+dataStatus+'</span><small>來源 '+sourceCount+' 個</small></td><td><span class="record-link-state '+statusClass+'">'+esc(decision)+'</span></td><td class="discovery-row-actions"><a target="_blank" rel="noopener noreferrer" href="'+esc(official)+'">搜尋官方簡章 ↗</a>'+(link?'<a target="_blank" rel="noopener noreferrer" href="'+esc(link)+'">來源 ↗</a>':'')+'<button type="button" class="handoff-secondary" data-save-record="'+idx+'">'+(saved?'查看／更新紀錄':'＋ 記錄到我的競賽紀錄')+'</button><button type="button" class="handoff-primary" data-handoff="copy" data-record-index="'+idx+'">複製查核指令</button></td></tr>';
