@@ -108,12 +108,26 @@ function normalizeItem(item, kind) {
     _kind: kind
   };
 }
+async function withRetry(label, operation, attempts=3) {
+  let lastError;
+  for(let attempt=1;attempt<=attempts;attempt++){
+    try{return await operation();}
+    catch(error){
+      lastError=error;
+      console.warn(label+' attempt '+attempt+'/'+attempts+': '+String(error));
+      if(attempt<attempts)await new Promise(resolve=>setTimeout(resolve,1500*attempt));
+    }
+  }
+  throw lastError;
+}
 async function fetchSource(feed) {
-  const response = await fetch(feed.url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(25000) });
-  if (!response.ok) throw new Error(feed.name + ' HTTP ' + response.status);
-  const payload = await response.json();
-  const items = normalizePayload(payload).filter(item => item && typeof item === 'object');
-  return items.map(item => normalizeItem(item, feed.kind));
+  return withRetry(feed.name, async()=>{
+    const response = await fetch(feed.url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(35000) });
+    if (!response.ok) throw new Error(feed.name + ' HTTP ' + response.status);
+    const payload = await response.json();
+    const items = normalizePayload(payload).filter(item => item && typeof item === 'object' && (item.title||item.titile));
+    return items.map(item => normalizeItem(item, feed.kind));
+  });
 }
 function decodeHtml(v){return String(v||'').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Number(n))).replace(/\s+/g,' ').trim();}
 function extractPageText(html){
@@ -129,7 +143,7 @@ async function fetchHtml(url,timeout=16000){
 }
 async function fetchTargetSite(site){
  const entryUrls=[site.url,...(site.extraUrls||[])];
- const pages=await Promise.allSettled(entryUrls.map(async url=>({url,html:await fetchHtml(url)})));
+ const pages=await Promise.allSettled(entryUrls.map(async url=>({url,html:await withRetry(site.name+' '+url,()=>fetchHtml(url),3)})));
  const successful=pages.filter(x=>x.status==='fulfilled').map(x=>x.value);
  if(!successful.length)throw new Error(pages.map(x=>x.reason?.message||'讀取失敗').join('; '));
  const candidates=[];
@@ -244,10 +258,10 @@ function mergeContestRecords(items, previous, observedAt) {
 
 const outcomes = await Promise.allSettled(FEEDS.map(async feed => ({ feed, items: await fetchSource(feed) })));
 const official = outcomes.flatMap(outcome => outcome.status === 'fulfilled' ? outcome.value.items : []);
-if (!official.length) {
-  const errors = outcomes.map((outcome, i) => outcome.status === 'rejected' ? FEEDS[i].name + ': ' + String(outcome.reason) : '').filter(Boolean);
-  throw new Error('所有官方公開資料來源都失敗，為避免覆蓋舊快取而停止更新。' + errors.join('；'));
+for (const [i,outcome] of outcomes.entries()) {
+  if(outcome.status==='rejected')console.warn('Official source unavailable: '+FEEDS[i].name+' '+String(outcome.reason));
 }
+// Official feeds and designated websites are independent; never abort before checking both.
 let previous=null;
 try{const oldText=await readFile(OUTPUT,'utf8');const marker='window.ContestDiscoveryFeed = ';const begin=oldText.indexOf(marker);const finish=oldText.lastIndexOf(';');if(begin<0||finish<=begin)throw new Error('舊版資料格式無法辨識，為避免遺失更新紀錄，停止覆寫。');previous=JSON.parse(oldText.slice(begin+marker.length,finish));}catch(error){if(error.code!=='ENOENT')throw error;}
 const observedAt=new Date().toISOString();
@@ -287,17 +301,29 @@ if (!filtered.length) throw new Error('公開來源讀取成功，但沒有符�
 
 
 const active=filtered.filter(x=>!isExpiredDeadline(x.deadlineInfo,taipeiDate(new Date(observedAt))));
-const mergedRecords=mergeContestRecords(active,previous,observedAt)
+const freshRecords=mergeContestRecords(active,previous,observedAt);
+if(!freshRecords.length)throw new Error('所有來源均未取得有效且未過期的競賽線索；保留舊快取，不更新時間。');
+const unavailableKinds=new Set(FEEDS.filter((f,i)=>outcomes[i].status==='rejected'||!outcomes[i].value.items.length).map(f=>f.kind));
+const unavailableSites=new Set(rawSiteResults.filter(r=>r.status!=='success'||r.kept===0).map(r=>r.name));
+const freshKeys=new Set(freshRecords.map(x=>x.recordKey));
+const retained=(previous?.records||[]).filter(x=>{
+  if(freshKeys.has(x.recordKey||contestKey(x)))return false;
+  if(!isUsefulSearchClue(x)||isExpiredDeadline(x.deadlineInfo||contestDeadline(x),taipeiDate(new Date(observedAt))))return false;
+  return unavailableKinds.has(x._kind)||(x._kind==='指定網站線索'&&(unavailableSites.has(x.sourceWebName)||(x.sourceLinks||[]).some(link=>unavailableSites.has(link.name))));
+}).map(x=>({...x,isNew:false,announcementUpdated:false,retainedFromCache:true}));
+const mergedRecords=[...freshRecords,...retained]
   .sort((a,b)=>Number(b.isNew)-Number(a.isNew)||Number(b.announcementUpdated)-Number(a.announcementUpdated)||String(b.editModifyDate||b.startDate||'').localeCompare(String(a.editModifyDate||a.startDate||'')))
   .slice(0,700);
 const oldKeys=new Set((previous?.records||[]).map(x=>x.recordKey||contestKey(x)));
 const added=mergedRecords.filter(x=>!oldKeys.has(x.recordKey)).length;
 const updatedAnnouncements=mergedRecords.filter(x=>x.announcementUpdated).length;
-const updateEntry={generatedAt:observedAt,added,updatedAnnouncements,total:mergedRecords.length,official:outcomes.map((o,i)=>({name:FEEDS[i].name,status:o.status==='fulfilled'?'success':'failed',fetched:o.status==='fulfilled'?o.value.items.length:0,error:o.status==='rejected'?String(o.reason?.message||o.reason):''})),sites:siteResults};
+const updateEntry={generatedAt:observedAt,added,updatedAnnouncements,total:mergedRecords.length,retained:retained.length,partial:unavailableKinds.size>0||unavailableSites.size>0,official:outcomes.map((o,i)=>({name:FEEDS[i].name,status:o.status==='fulfilled'?(o.value.items.length?'success':'empty'):'failed',fetched:o.status==='fulfilled'?o.value.items.length:0,error:o.status==='rejected'?String(o.reason?.message||o.reason):''})),sites:siteResults};
 const syncHistory=[updateEntry,...(previous?.syncHistory||[])].slice(0,3);
 
 const payload = {
   generatedAt: updateEntry.generatedAt,
+  partial: updateEntry.partial,
+  retainedCount: retained.length,
   syncHistory,
   sources: [
     ...FEEDS.map(({ name, url }) => ({ name, url, type: 'official_public_data' })),    { name: '獎金獵人', url: 'https://bhuntr.com/tw', type: 'targeted_search_clue' },
@@ -318,4 +344,5 @@ const payload = {
 };
 const content = '/* Auto-generated by scripts/sync-contests.mjs. Do not edit manually. */\nwindow.ContestDiscoveryFeed = ' + JSON.stringify(payload, null, 2) + ';\n';
 await writeFile(OUTPUT, content, 'utf8');
+console.log('Retained '+retained.length+' cached records from unavailable sources; partial='+updateEntry.partial);
 console.log('Synced ' + official.length + ' official records and ' + siteItems.length + ' direct-site clues; kept ' + filtered.length + ' candidates; excluded '+(filtered.length-active.length)+' expired deadlines.');
