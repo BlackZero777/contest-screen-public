@@ -14,6 +14,7 @@ function contestDeadline(item) {
  // Only use an edition year when corroborated by a calendar year in the body.
  const corroborated=rocYear&&new RegExp(String(rocYear)+String.raw`\s*年\s*\d{1,2}\s*月`).test(body);
  const hint=posted?+posted[3]:corroborated?rocYear:null;
+ const postedDate=posted?`${posted[3]}-${posted[1].padStart(2,'0')}-${posted[2].padStart(2,'0')}`:null;
  const token=String.raw`(?<![\d/])(?:(?:民國\s*)?(?:20\d{2}|\d{2,3})\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|20\d{2}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}[./-]\d{1,2})(?![\d/])`;
  const weekday=String.raw`(?:\s*[（(](?:星期|週|周)?[一二三四五六日天][）)])?`;
  const time=String.raw`(?:\s*(?:上午|下午|中午|晚上)?\s*\d{1,2}\s*(?::\s*\d{2}|[點時]\s*(?:\d{1,2}\s*分)?))?`;
@@ -50,7 +51,14 @@ function contestDeadline(item) {
  }
  const explicit=found.filter(x=>x.explicit).sort((a,b)=>b.date.localeCompare(a.date))[0];
  const latest=found.sort((a,b)=>b.date.localeCompare(a.date))[0];
- if(latest&&(!explicit||latest.date>explicit.date))return {date:latest.date,confidence:'inferred'};
+ if(latest&&(!explicit||latest.date>explicit.date)){
+  // Do not assume an edition year alone is the submission year. Accept only
+  // a corroborated ROC year or an unambiguous nearby date after publication.
+  const daysAfter=postedDate?(Date.parse(latest.date)-Date.parse(postedDate))/86400000:NaN;
+  const contextual=(!posted&&corroborated&&latest.date.startsWith(String(rocYear)+'-'))||
+   (posted&&daysAfter>=0&&daysAfter<=183);
+  return {date:latest.date,confidence:contextual?'contextual':'inferred'};
+ }
  return explicit?{date:explicit.date,confidence:'explicit'}:{date:'',confidence:'unknown'};
 }
 function taipeiDate(now=new Date()){
@@ -126,10 +134,10 @@ function resolvedDeadline(item){
 }
 
 function isExpiredDeadline(info,today=taipeiDate()){
- return info?.confidence==='explicit'&&!!info.date&&info.date<today;
+ return ['explicit','contextual'].includes(info?.confidence)&&!!info.date&&info.date<today;
 }
 function deadlineLabel(info){
- return info?.confidence==='explicit'?'截止：'+info.date:info?.date?'截止日期待確認（線索：'+info.date+'）':'截止日期待確認';
+ return info?.confidence==='explicit'?'截止：'+info.date:info?.confidence==='contextual'?'截止線索（依公告年份）：'+info.date:info?.date?'截止日期待確認（線索：'+info.date+'）':'截止日期待確認';
 }
 
 const FEEDS = [
@@ -360,7 +368,7 @@ const all = [...official, ...siteItems];
 const deadlineCache={...(previous?.deadlineCache||{})};
 const deadlineKey=x=>x.sourceWebPromote||x.webSales||x.UID||'';
 for(const x of previous?.records||[]){const key=deadlineKey(x),info=resolvedDeadline(x);if(key&&info.confidence==='explicit'&&!deadlineCache[key])deadlineCache[key]=info;}
-for(const x of all){const key=deadlineKey(x),parsed=resolvedDeadline(x);const hasDetail=!!String(x.descriptionFilterHtml||'').trim();x.deadlineInfo=parsed.confidence==='explicit'?parsed:(!hasDetail&&key&&deadlineCache[key]?deadlineCache[key]:parsed);if(key&&parsed.confidence==='explicit')deadlineCache[key]=parsed;else if(key&&hasDetail)delete deadlineCache[key];}
+for(const x of all){const key=deadlineKey(x),parsed=resolvedDeadline(x);const hasDetail=!!String(x.descriptionFilterHtml||'').trim();x.deadlineInfo=parsed.confidence==='explicit'?parsed:(!hasDetail&&key&&deadlineCache[key]?deadlineCache[key]:parsed);if(key&&parsed.confidence==='explicit')deadlineCache[key]=parsed;else if(key&&hasDetail&&parsed.date&&parsed.date>String(deadlineCache[key]?.date||''))delete deadlineCache[key];}
 
 const filtered = dedupe(all.filter(isUsefulSearchClue))
   .sort((a, b) => {
