@@ -10,7 +10,11 @@ function contestDeadline(item) {
  const clean=v=>String(v||'').normalize('NFKC').replace(/<[^>]*>/g,' ').replace(/&nbsp;|&#160;/gi,' ').replace(/\s+/g,' ');
  const title=clean(item.title||item.titile),body=clean(item.descriptionFilterHtml||item.comment);
  const posted=title.match(/^\s*(\d{1,2})\/(\d{1,2})\/(20\d{2})(?!\d)/);
- const hint=posted?+posted[3]:null;
+ const roc=title.replace(/^\s*\d{1,2}\/\d{1,2}\/20\d{2}\s*/,'').match(/(?:^|[^\d])(?:民國\s*)?(1\d{2})\s*年(?!\s*\d{1,2}\s*月)/);
+ const rocYear=roc?+roc[1]+1911:null;
+ // Only use an edition year when corroborated by a calendar year in the body.
+ const corroborated=rocYear&&new RegExp(String(rocYear)+String.raw`\s*年\s*\d{1,2}\s*月`).test(body);
+ const hint=posted?+posted[3]:corroborated?rocYear:null;
  const token=String.raw`(?<![\d/])(?:(?:民國\s*)?(?:20\d{2}|\d{2,3})\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|20\d{2}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}[./-]\d{1,2})(?![\d/])`;
  const weekday=String.raw`(?:\s*[（(](?:星期|週|周)?[一二三四五六日天][）)])?`;
  const time=String.raw`(?:\s*(?:上午|下午|中午|晚上)?\s*\d{1,2}\s*(?::\s*\d{2}|[點時]\s*(?:\d{1,2}\s*分)?))?`;
@@ -55,6 +59,73 @@ function taipeiDate(now=new Date()){
  const get=k=>parts.find(p=>p.type===k).value;
  return `${get('year')}-${get('month')}-${get('day')}`;
 }
+
+// Verified, edition-specific submission deadlines, reviewed 2026-12-11.
+// URLs and title markers must both match; a later explicit extension takes precedence.
+const VERIFIED_DEADLINES=[
+  [
+    "https://www.gda-tw.org/news/newsbody.php?newsid=674",
+    "115年資訊月海報徵選",
+    "2026-06-30",
+    "https://poster.itmonth.org.tw/115/page.php?p=rule"
+  ],
+  [
+    "https://www.gda-tw.org/news/newsbody.php?newsid=679",
+    "2026 臺北設計獎",
+    "2026-06-30",
+    "https://doit.gov.taipei/News_Content.aspx?n=E3D88B653EACBF6E&s=0A346D93B704AD80"
+  ],
+  [
+    "https://www.gda-tw.org/news/newsbody.php?newsid=691",
+    "2027羊年生肖圖",
+    "2026-11-27",
+    "https://kcdd-sheep.com/index2.html"
+  ],
+  [
+    "https://vcd.ntua.edu.tw/zh/node/907",
+    "第二屆創意丸天丼",
+    "2026-10-31",
+    "https://www.toridoll.com.tw/marugame/tw/news-detail/kandoviedo"
+  ],
+  [
+    "https://vcd.ntua.edu.tw/zh/node/901",
+    "創意狂想",
+    "2026-09-18",
+    "https://www.moi.gov.tw/News_Content.aspx?n=9&s=342166"
+  ],
+  [
+    "https://vcd.ntua.edu.tw/zh/node/884",
+    "第30屆桃城美展",
+    "2026-05-31",
+    "https://content.yunlin.gov.tw/News_Content.aspx?n=996&s=589137"
+  ],
+  [
+    "https://vcd.ntua.edu.tw/zh/node/832",
+    "第一屆 Porrima",
+    "2025-10-20",
+    "https://me.csu.edu.tw/p/406-1129-24227%2Cr365.php?Lang=zh-tw"
+  ],
+  [
+    "https://vcd.ntua.edu.tw/zh/node/833",
+    "第14屆 TBSA",
+    "2025-10-20",
+    "https://www.ace.ntnu.edu.tw/index.php/2025/09/04/20250904/"
+  ]
+];
+function verifiedDeadline(item){
+ const title=String(item.title||item.titile||'').normalize('NFKC').replace(/\s+/g,'');
+ const urls=[item.sourceWebPromote,item.webSales,...(item.sourceLinks||[]).map(x=>x.url)];
+ const row=VERIFIED_DEADLINES.find(([url,marker])=>urls.includes(url)&&title.includes(marker.normalize('NFKC').replace(/\s+/g,'')));
+ return row?{date:row[2],confidence:'explicit',verifiedSource:row[3]}:null;
+}
+function resolvedDeadline(item){
+ const parsed=contestDeadline(item),verified=verifiedDeadline(item),cached=item.deadlineInfo;
+ const candidates=[parsed,verified,cached].filter(x=>x?.date);
+ const confirmed=candidates.filter(x=>x.confidence==='explicit').sort((a,b)=>b.date.localeCompare(a.date))[0];
+ const latest=candidates.sort((a,b)=>b.date.localeCompare(a.date))[0];
+ return latest&&(!confirmed||latest.date>confirmed.date)?latest:(confirmed||parsed);
+}
+
 function isExpiredDeadline(info,today=taipeiDate()){
  return info?.confidence==='explicit'&&!!info.date&&info.date<today;
 }
@@ -62,7 +133,7 @@ function deadlineLabel(info){
  return info?.confidence==='explicit'?'截止：'+info.date:info?.date?'截止日期待確認（線索：'+info.date+'）':'截止日期待確認';
 }
 
-function getDeadline(x){return x.deadlineInfo?.date?x.deadlineInfo:contestDeadline(x);}
+function getDeadline(x){return resolvedDeadline(x);}
 
 const STUDENT_ONLY=/(?:僅限|只限|限於|限)\s*(?:全國)?(?:大專院校|大學|研究所|高中職|高中|高職|專科)?\s*(?:在學)?學生(?:參賽|報名|參加)?|學生專屬(?:競賽|比賽|徵件|組)?|限學生(?:參加|報名|參賽)?|在學學生限定|學生限定(?:競賽|比賽|徵件)?|(?:全國|全球)?(?:華文)?學生[^。；;]{0,12}(?:比賽|競賽|大賽|文學獎|創作獎)/i;
 const TERMS={
